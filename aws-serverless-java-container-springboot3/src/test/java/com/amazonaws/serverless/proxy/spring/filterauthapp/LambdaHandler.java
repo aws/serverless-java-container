@@ -20,25 +20,39 @@ public class LambdaHandler implements RequestHandler<AwsProxyRequestBuilder, Aws
     private String type;
 
     public LambdaHandler(String reqType) {
+        this(reqType, new String[0]);
+    }
+
+    /**
+     * @param reqType The event source to simulate
+     * @param profiles Spring profiles to activate, for example to switch the handler matcher
+     */
+    public LambdaHandler(String reqType, String... profiles) {
         type = reqType;
         try {
             switch (type) {
                 case "API_GW":
                 case "ALB":
-                    handler = new SpringBootProxyHandlerBuilder<AwsProxyRequest>()
+                    SpringBootProxyHandlerBuilder<AwsProxyRequest> builder = new SpringBootProxyHandlerBuilder<AwsProxyRequest>()
                             .defaultProxy()
                             .initializationWrapper(new InitializationWrapper())
                             .servletApplication()
-                            .springBootApplication(FilterAuthApplication.class)
-                            .buildAndInitialize();
+                            .springBootApplication(FilterAuthApplication.class);
+                    if (profiles.length > 0) {
+                        builder.profiles(profiles);
+                    }
+                    handler = builder.buildAndInitialize();
                     break;
                 case "HTTP_API":
-                    httpApiHandler = new SpringBootProxyHandlerBuilder<HttpApiV2ProxyRequest>()
+                    SpringBootProxyHandlerBuilder<HttpApiV2ProxyRequest> httpApiBuilder = new SpringBootProxyHandlerBuilder<HttpApiV2ProxyRequest>()
                             .defaultHttpApiV2Proxy()
                             .initializationWrapper(new InitializationWrapper())
                             .servletApplication()
-                            .springBootApplication(FilterAuthApplication.class)
-                            .buildAndInitialize();
+                            .springBootApplication(FilterAuthApplication.class);
+                    if (profiles.length > 0) {
+                        httpApiBuilder.profiles(profiles);
+                    }
+                    httpApiHandler = httpApiBuilder.buildAndInitialize();
                     break;
             }
         } catch (ContainerInitializationException e) {

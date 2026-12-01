@@ -27,6 +27,12 @@ public class FilterAuthApplication {
         return SECRET_BODY;
     }
 
+    /** Protected by a multi-segment url-pattern, so a path parameter can sit on a segment before the protected one. */
+    @GetMapping("/api/admin/secret")
+    public String apiAdminSecret() {
+        return SECRET_BODY;
+    }
+
     @GetMapping("/public/info")
     public String publicInfo() {
         return PUBLIC_BODY;
@@ -36,7 +42,7 @@ public class FilterAuthApplication {
     public FilterRegistrationBean<AdminAuthorizationFilter> adminAuthorizationFilter() {
         FilterRegistrationBean<AdminAuthorizationFilter> registration = new FilterRegistrationBean<>();
         registration.setFilter(new AdminAuthorizationFilter());
-        registration.addUrlPatterns("/admin/*");
+        registration.addUrlPatterns("/admin/*", "/api/admin/*");
         registration.setName("adminAuthorizationFilter");
         return registration;
     }

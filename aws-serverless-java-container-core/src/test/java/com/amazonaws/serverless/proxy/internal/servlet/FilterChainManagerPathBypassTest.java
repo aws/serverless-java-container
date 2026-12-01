@@ -44,7 +44,7 @@ public class FilterChainManagerPathBypassTest {
     public void setUp() {
         servletContext = new AwsServletContext(null);
         FilterRegistration.Dynamic adminFilter = servletContext.addFilter("AdminFilter", new MockFilter());
-        adminFilter.addMappingForUrlPatterns(EnumSet.of(DispatcherType.REQUEST), true, "/admin/*");
+        adminFilter.addMappingForUrlPatterns(EnumSet.of(DispatcherType.REQUEST), true, "/admin/*", "/api/admin/*");
         servletContext.addServlet("adminServlet", new MockServlet()).addMapping("/admin/*");
         chainManager = new AwsFilterChainManager((AwsServletContext) servletContext);
     }
@@ -230,6 +230,62 @@ public class FilterChainManagerPathBypassTest {
         assertEquals("/a/b/", AwsHttpServletRequest.stripPathParameters("/a/b;x/"));
         assertEquals("/admin/secret", AwsHttpServletRequest.stripPathParameters("/admin/secret"));
         assertNull(AwsHttpServletRequest.stripPathParameters(null));
+    }
+
+    /**
+     * An encoded slash inside a path parameter, in front of a multi-segment url-pattern. Spring removes the parameter
+     * from the raw path and then decodes, so this routes to "/api/admin/secret". Decoding first and removing the
+     * parameter afterwards leaves "/api//admin/secret", whose empty segment "/api/admin/*" does not match.
+     */
+    @Test
+    void filterChain_encodedSlashInPathParameter_stillSelectsFilter() {
+        assertEquals(1, filterCountFor("/api;%2F/admin/secret"));
+        assertEquals(1, filterCountFor("/api;%2f/admin/secret"));
+        assertEquals(1, filterCountFor("/api;x=%2F/admin/secret"));
+        assertEquals(1, filterCountFor("/api;%2F%2F/admin/secret"));
+    }
+
+    /**
+     * The same, stepping out of the protected prefix with a dot segment. Spring leaves dot segments in place, so an
+     * "/api/admin/**" handler still matches, and only the raw-first spelling without normalization sees the prefix.
+     */
+    @Test
+    void filterChain_encodedSlashInPathParameterLeadingOut_stillSelectsFilter() {
+        assertEquals(1, filterCountFor("/api;%2F/admin/../public/info"));
+    }
+
+    /**
+     * An encoded slash in its own segment after a path parameter. Removing the parameter and decoding gives
+     * "/api///admin/secret", which matchers that collapse repeated slashes route to "/api/admin/secret", so only the
+     * normalized raw-first spelling sees the protected prefix.
+     */
+    @Test
+    void filterChain_encodedSlashAfterPathParameter_stillSelectsFilter() {
+        assertEquals(1, filterCountFor("/api;x/%2F/admin/secret"));
+    }
+
+    /**
+     * Repeated slashes in front of a dot segment. Spring's AntPathMatcher collapses the slashes but leaves the ".." in
+     * place, so these become "/admin/../secret" or "/api/admin/../secret" and reach a wildcard admin handler. Only the
+     * collapsed raw-first spelling sees the protected prefix.
+     */
+    @Test
+    void filterChain_collapsedSlashesWithDotSegment_stillSelectsFilter() {
+        assertEquals(1, filterCountFor("/;/admin/../secret"));
+        assertEquals(1, filterCountFor("/%2F/admin/../secret"));
+        assertEquals(1, filterCountFor("/;%2F/admin/../secret"));
+        assertEquals(1, filterCountFor("/api%2F/admin/../secret"));
+    }
+
+    /**
+     * Two requests with the same decoded and canonical paths whose parameters differ once read from the raw path.
+     * "/api%3B%2F/admin/secret" has no path parameter, so it does not select the filter. If the cache were keyed on
+     * the decoded and canonical paths alone, that empty chain would be reused for "/api;%2F/admin/secret".
+     */
+    @Test
+    void filterChain_cacheDistinguishesRawPathParameters() {
+        assertEquals(0, filterCountFor("/api%3B%2F/admin/secret"));
+        assertEquals(1, filterCountFor("/api;%2F/admin/secret"));
     }
 
     /** A path with no relationship to the protected prefix under any spelling must not select its filter. */
