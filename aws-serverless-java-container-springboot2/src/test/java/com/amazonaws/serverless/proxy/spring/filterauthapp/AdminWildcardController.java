@@ -8,7 +8,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminWildcardController {
     public static final String WILDCARD_SECRET = "WILDCARD_TOP_SECRET";
 
-    @GetMapping("/admin/**")
+    @GetMapping({"/admin/**", "/api/admin/**"})
     public String anyAdmin() {
         return WILDCARD_SECRET;
     }

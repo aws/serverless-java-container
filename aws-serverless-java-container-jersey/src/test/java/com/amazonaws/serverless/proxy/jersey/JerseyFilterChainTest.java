@@ -158,6 +158,10 @@ public class JerseyFilterChainTest {
                 "/filter-chain/admin/secret%3fx=1",
                 "/filter-chain/;x=1/admin/secret",
                 "/filter-chain/..;/admin/secret",
+                "/filter-chain;%2F/admin/secret",
+                "/filter-chain;x=%2F/admin/secret",
+                "/filter-chain;%2F/admin/../public/attribute",
+                "/%2F/filter-chain/admin/../secret",
         };
         return data().stream().flatMap(type -> Arrays.stream(paths).map(path -> Arguments.of(type, path)));
     }
