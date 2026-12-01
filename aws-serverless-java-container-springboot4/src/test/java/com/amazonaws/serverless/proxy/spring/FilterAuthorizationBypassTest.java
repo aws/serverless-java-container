@@ -10,8 +10,10 @@ import com.amazonaws.serverless.proxy.spring.filterauthapp.LambdaHandler;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -38,8 +40,13 @@ public class FilterAuthorizationBypassTest {
         return Arrays.asList(new Object[]{"API_GW", "ALB", "HTTP_API"});
     }
 
+    /** Builds the handler under test. Subclasses override this to run the same cases under other settings. */
+    protected LambdaHandler newHandler(String reqType) {
+        return new LambdaHandler(reqType);
+    }
+
     private AwsProxyResponse get(String reqType, String path) {
-        handler = new LambdaHandler(reqType);
+        handler = newHandler(reqType);
         AdminAuthorizationFilter.resetInvocations();
         return handler.handleRequest(new AwsProxyRequestBuilder(path, "GET"), lambdaContext);
     }
@@ -144,6 +151,89 @@ public class FilterAuthorizationBypassTest {
     @ParameterizedTest
     void emptyPathParameterOnProtectedSegment_isBlocked(String reqType) {
         assertProtected(reqType, "/admin;/secret");
+    }
+
+    /** Control for the multi-segment mapping: the plain path is blocked. */
+    @MethodSource("data")
+    @ParameterizedTest
+    void plainMultiSegmentProtectedPath_isBlocked(String reqType) {
+        assertProtected(reqType, "/api/admin/secret");
+    }
+
+    /**
+     * An encoded slash inside a path parameter. Spring removes the parameter from the raw path and decodes
+     * afterwards, so these are all /api/admin/secret. Decoding first turns the parameter into ";/", and removing the
+     * parameter then leaves an extra empty segment behind, which a multi-segment url-pattern does not match.
+     */
+    @MethodSource("data")
+    @ParameterizedTest
+    void encodedSlashInPathParameter_isBlocked(String reqType) {
+        List<String> leaks = new ArrayList<>();
+        for (String path : new String[]{
+                "/api;%2F/admin/secret",
+                "/api;%2f/admin/secret",
+                "/api;x=%2F/admin/secret",
+                "/api;%2F%2F/admin/secret",
+                "/api;%2F..%2F/admin/secret",
+                "/api/admin;%2F/secret",
+                "/admin;%2F/secret",
+                "/api;/admin/secret",
+                "/api;//admin/secret",
+                "/api;%2F/./admin/secret"
+        }) {
+            AwsProxyResponse resp = get(reqType, path);
+            if (resp.getStatusCode() != 403 || AdminAuthorizationFilter.getInvocations() == 0) {
+                leaks.add(path + " -> " + resp.getStatusCode() + " " + resp.getBody()
+                        + " filterInvocations=" + AdminAuthorizationFilter.getInvocations());
+            }
+        }
+        assertTrue(leaks.isEmpty(), "filter skipped on " + reqType + ": " + leaks);
+    }
+
+    /**
+     * An encoded slash inside a path parameter, followed by a dot segment stepping out of the protected prefix. Spring
+     * routes on the path with parameters removed but dot segments left in place, which "/api/admin/**" matches.
+     */
+    @MethodSource("data")
+    @ParameterizedTest
+    void encodedSlashInPathParameterSteppingOutOfProtectedPrefix_isBlocked(String reqType) {
+        List<String> leaks = new ArrayList<>();
+        for (String path : new String[]{
+                "/api;%2F/admin/../public/info",
+                "/api;%2F/admin/x/../../public/info",
+                "/api;/admin/../public/info"
+        }) {
+            AwsProxyResponse resp = get(reqType, path);
+            if (AdminWildcardController.WILDCARD_SECRET.equals(resp.getBody())) {
+                leaks.add(path + " -> " + resp.getStatusCode() + " filterInvocations="
+                        + AdminAuthorizationFilter.getInvocations());
+            }
+        }
+        assertTrue(leaks.isEmpty(), "wildcard handler reached unfiltered on " + reqType + ": " + leaks);
+    }
+
+    /**
+     * Spellings that only matter with Spring's AntPathMatcher, which removes path parameters, decodes and collapses
+     * repeated slashes but leaves dot segments in place. Each of these becomes "/admin/../secret" or
+     * "/api/admin/../secret" there, which the wildcard admin handler matches. Under the default matcher they 404.
+     */
+    @MethodSource("data")
+    @ParameterizedTest
+    void collapsedSlashesWithDotSegment_neverReachWildcardHandlerUnfiltered(String reqType) {
+        List<String> leaks = new ArrayList<>();
+        for (String path : new String[]{
+                "/%2F/admin/../secret",
+                "/;/admin/../secret",
+                "/;%2F/admin/../secret",
+                "/api%2F/admin/../secret"
+        }) {
+            AwsProxyResponse resp = get(reqType, path);
+            if (AdminWildcardController.WILDCARD_SECRET.equals(resp.getBody())
+                    && AdminAuthorizationFilter.getInvocations() == 0) {
+                leaks.add(path + " -> " + resp.getStatusCode());
+            }
+        }
+        assertTrue(leaks.isEmpty(), "wildcard handler reached unfiltered on " + reqType + ": " + leaks);
     }
 
     /** No spelling may reach the wildcard admin handler without its filter. */

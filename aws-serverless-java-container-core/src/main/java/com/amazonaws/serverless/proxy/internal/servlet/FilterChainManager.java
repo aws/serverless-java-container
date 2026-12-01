@@ -92,7 +92,7 @@ public abstract class FilterChainManager<ServletContextType extends ServletConte
     FilterChainHolder getFilterChain(final HttpServletRequest request, Servlet servlet) {
         // Filter selection and servlet resolution used to read the path from different sources, which is the bypass
         // this fixes. They cannot just be pointed at one source, because consumers downstream disagree about which
-        // form they route on, so a filter applies if its url-pattern matches under any of three spellings.
+        // form they route on, so a filter applies if its url-pattern matches under any of six spellings.
         //
         // The canonical path is the one servlet resolution here uses, since getPathInfo() is decoded and normalized.
         // The decoded-but-not-normalized path is needed because Spring MVC matches on the undecoded request URI and
@@ -104,6 +104,17 @@ public abstract class FilterChainManager<ServletContextType extends ServletConte
         // them before matching a handler, and the servlet specification has a container remove them before matching
         // url-patterns, but neither of the first two spellings does.
         //
+        // Both remove the parameters before decoding, though, and the order matters once a parameter holds an
+        // encoded slash. Decoding first turns "/api;%2F/admin/secret" into "/api;//admin/secret", and removing the
+        // parameter from that leaves an empty segment behind, so "/api/admin/*" does not match while Spring still
+        // routes the request to "/api/admin/secret". The fourth and fifth spellings remove the parameters from the
+        // raw path and decode afterwards. The fourth leaves dot segments in place, as Spring's default matcher does,
+        // and the fifth is also normalized.
+        //
+        // The sixth is the fourth with repeated slashes collapsed but dot segments still in place, which is how
+        // Spring's AntPathMatcher sees a request. "/%2F/admin/../secret" becomes "/admin/../secret" there and reaches
+        // an "/admin/**" handler, while every other spelling either keeps the empty segment or resolves the "..".
+        //
         // Matching under any spelling over-selects, so a filter may run for a request that is ultimately routed
         // elsewhere. Under-selecting is the authorization bypass, so that is the direction chosen.
         String rawPath = AwsHttpServletRequest.contextRelativeRequestUri(request);
@@ -113,8 +124,14 @@ public abstract class FilterChainManager<ServletContextType extends ServletConte
             canonicalPath = AwsHttpServletRequest.canonicalizePath(rawPath);
         }
         String parameterFreePath = AwsHttpServletRequest.stripPathParameters(decodedPath);
-        // The parameter-free spelling is derived from the decoded one, so these two determine the result.
-        String targetPath = canonicalPath + "|" + decodedPath;
+        String rawParameterFreePath = AwsHttpServletRequest.stripPathParameters(rawPath);
+        String parameterFreeDecodedPath = AwsHttpServletRequest.decodePath(rawParameterFreePath);
+        String parameterFreeCanonicalPath = AwsHttpServletRequest.canonicalizePath(rawParameterFreePath);
+        String parameterFreeCollapsedPath = AwsHttpServletRequest.cleanUri(parameterFreeDecodedPath);
+        // The cache key has to determine the result. Every spelling is computed from the raw path except the
+        // canonical one, which comes from getPathInfo(), so the key is those two. The length prefix stops a "|"
+        // inside either path from making two different pairs produce the same key.
+        String targetPath = canonicalPath.length() + ":" + canonicalPath + "|" + rawPath;
         DispatcherType type = request.getDispatcherType();
 
         // only return the cached result if the filter list hasn't changed in the meanwhile
@@ -145,7 +162,9 @@ public abstract class FilterChainManager<ServletContextType extends ServletConte
             }
             for (String path : holder.getRegistration().getUrlPatternMappings()) {
                 if (pathMatches(canonicalPath, path) || pathMatches(decodedPath, path)
-                        || pathMatches(parameterFreePath, path)) {
+                        || pathMatches(parameterFreePath, path) || pathMatches(parameterFreeDecodedPath, path)
+                        || pathMatches(parameterFreeCanonicalPath, path)
+                        || pathMatches(parameterFreeCollapsedPath, path)) {
                     chainHolder.addFilter(holder);
                     break;
                 }
