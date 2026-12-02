@@ -288,6 +288,22 @@ public class FilterChainManagerPathBypassTest {
         assertEquals(1, filterCountFor("/api;%2F/admin/secret"));
     }
 
+    /**
+     * Every distinct request path gets its own cache entry, so the cache is bounded. A chain that was evicted is worked
+     * out again and must give the same answer as before.
+     */
+    @Test
+    void filterChainCache_isBounded_andEvictedPathsGiveTheSameAnswer() {
+        assertEquals(1, filterCountFor("/api;%2F/admin/secret"));
+        for (int i = 0; i < FilterChainManager.MAX_FILTER_CACHE_ENTRIES + 50; i++) {
+            filterCountFor("/public/" + i);
+        }
+        assertTrue(chainManager.getFilterCacheSize() <= FilterChainManager.MAX_FILTER_CACHE_ENTRIES,
+                "cache holds " + chainManager.getFilterCacheSize() + " entries");
+        assertEquals(1, filterCountFor("/api;%2F/admin/secret"));
+        assertEquals(0, filterCountFor("/public/0"));
+    }
+
     /** A path with no relationship to the protected prefix under any spelling must not select its filter. */
     @Test
     void filterSelection_unrelatedPathsAreNotOverSelected() {
