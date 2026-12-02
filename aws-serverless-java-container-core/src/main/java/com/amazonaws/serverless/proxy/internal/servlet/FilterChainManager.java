@@ -19,7 +19,7 @@ import jakarta.servlet.http.HttpServletRequest;
 
 import java.io.IOException;
 import java.util.Collections;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -47,9 +47,14 @@ public abstract class FilterChainManager<ServletContextType extends ServletConte
     // Variables - Private
     //-------------------------------------------------------------
 
+    // Every distinct request path gets its own entry, including each spelling of the same route, so the cache keeps
+    // only the most recently used chains. Evicting one just means it is worked out again on the next request for it.
+    static final int MAX_FILTER_CACHE_ENTRIES = 1000;
+
     // we use the synchronizedMap because we do not expect high concurrency on this object. Lambda only allows one
     // event at a time per container
-    private Map<TargetCacheKey, List<FilterHolder>> filterCache = Collections.synchronizedMap(new HashMap<TargetCacheKey, List<FilterHolder>>());
+    private Map<TargetCacheKey, List<FilterHolder>> filterCache =
+            Collections.synchronizedMap(new BoundedFilterCache(MAX_FILTER_CACHE_ENTRIES));
     private int filtersSize = -1;
     protected ServletContextType servletContext;
 
@@ -90,33 +95,12 @@ public abstract class FilterChainManager<ServletContextType extends ServletConte
      * @return A <code>FilterChainHolder</code> object that can be used to apply the filters to the request
      */
     FilterChainHolder getFilterChain(final HttpServletRequest request, Servlet servlet) {
-        // Filter selection and servlet resolution used to read the path from different sources, which is the bypass
-        // this fixes. They cannot just be pointed at one source, because consumers downstream disagree about which
-        // form they route on, so a filter applies if its url-pattern matches under any of six spellings.
-        //
-        // The canonical path is the one servlet resolution here uses, since getPathInfo() is decoded and normalized.
-        // The decoded-but-not-normalized path is needed because Spring MVC matches on the undecoded request URI and
-        // leaves dot segments to a servlet container that does not exist in Lambda. "/admin/../public/info" still
-        // reaches an "/admin/**" handler even though its canonical form is "/public/info", so matching on the
-        // canonical path alone leaves that request reaching an admin handler with its filter skipped.
-        //
-        // The third spelling is the decoded path with path parameters removed from each segment. Spring removes
-        // them before matching a handler, and the servlet specification has a container remove them before matching
-        // url-patterns, but neither of the first two spellings does.
-        //
-        // Both remove the parameters before decoding, though, and the order matters once a parameter holds an
-        // encoded slash. Decoding first turns "/api;%2F/admin/secret" into "/api;//admin/secret", and removing the
-        // parameter from that leaves an empty segment behind, so "/api/admin/*" does not match while Spring still
-        // routes the request to "/api/admin/secret". The fourth and fifth spellings remove the parameters from the
-        // raw path and decode afterwards. The fourth leaves dot segments in place, as Spring's default matcher does,
-        // and the fifth is also normalized.
-        //
-        // The sixth is the fourth with repeated slashes collapsed but dot segments still in place, which is how
-        // Spring's AntPathMatcher sees a request. "/%2F/admin/../secret" becomes "/admin/../secret" there and reaches
-        // an "/admin/**" handler, while every other spelling either keeps the empty segment or resolves the "..".
-        //
-        // Matching under any spelling over-selects, so a filter may run for a request that is ultimately routed
-        // elsewhere. Under-selecting is the authorization bypass, so that is the direction chosen.
+        // Frameworks downstream read the request path in different ways, so a filter applies if its url-pattern
+        // matches any form they might route on: the canonical path (what getPathInfo() returns), the decoded path,
+        // the decoded path with path parameters removed, and the raw path with path parameters removed and then
+        // decoded, as Spring and Jersey do, left as is, normalized, or with repeated slashes collapsed but dot
+        // segments kept, as Spring's AntPathMatcher does. This over-selects on purpose: skipping a filter for a
+        // request that still reaches its handler is the failure to avoid.
         String rawPath = AwsHttpServletRequest.contextRelativeRequestUri(request);
         String decodedPath = AwsHttpServletRequest.decodePath(rawPath);
         String canonicalPath = request.getPathInfo();
@@ -301,6 +285,29 @@ public abstract class FilterChainManager<ServletContextType extends ServletConte
     //-------------------------------------------------------------
     // Inner Class -
     //-------------------------------------------------------------
+
+    /** The number of cached filter chains. For tests. */
+    int getFilterCacheSize() {
+        return filterCache.size();
+    }
+
+
+    /** A least-recently-used map that drops its eldest entry once it holds more than the given number. */
+    private static final class BoundedFilterCache extends LinkedHashMap<TargetCacheKey, List<FilterHolder>> {
+        private static final long serialVersionUID = 1L;
+        private final int maxEntries;
+
+        BoundedFilterCache(int maxEntries) {
+            super(16, 0.75f, true);
+            this.maxEntries = maxEntries;
+        }
+
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<TargetCacheKey, List<FilterHolder>> eldest) {
+            return size() > maxEntries;
+        }
+    }
+
 
     /**
      * Object used as a key for the filter chain cache. It contains a target path and dispatcher type property. It overrides
