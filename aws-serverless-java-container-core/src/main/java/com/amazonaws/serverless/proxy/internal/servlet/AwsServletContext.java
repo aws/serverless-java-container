@@ -164,14 +164,14 @@ public class AwsServletContext
     @Override
     public URL getResource(String s) throws MalformedURLException {
         String webRootPath = toWebRootPath(s);
-        return webRootPath == null ? null : getClassLoader().getResource(webRootPath);
+        return webRootPath == null ? null : AwsServletContext.class.getClassLoader().getResource(webRootPath);
     }
 
 
     @Override
     public InputStream getResourceAsStream(String s) {
         String webRootPath = toWebRootPath(s);
-        return webRootPath == null ? null : getClassLoader().getResourceAsStream(webRootPath);
+        return webRootPath == null ? null : AwsServletContext.class.getClassLoader().getResourceAsStream(webRootPath);
     }
 
 
