@@ -118,9 +118,13 @@ public abstract class FilterChainManager<ServletContextType extends ServletConte
         String targetPath = canonicalPath.length() + ":" + canonicalPath + "|" + rawPath;
         DispatcherType type = request.getDispatcherType();
 
-        // only return the cached result if the filter list hasn't changed in the meanwhile
-        if (getFilterHolders().size() == filtersSize && getFilterChainCache(type, targetPath, servlet) != null) {
-            return getFilterChainCache(type, targetPath, servlet);
+        // only return the cached result if the filter list hasn't changed in the meanwhile. Look it up once: the
+        // cache can evict an entry, so a second lookup is not guaranteed to find what the first one did
+        if (getFilterHolders().size() == filtersSize) {
+            FilterChainHolder cachedChain = getFilterChainCache(type, targetPath, servlet);
+            if (cachedChain != null) {
+                return cachedChain;
+            }
         }
 
         AwsServletRegistration servletRegistration = (AwsServletRegistration)servletContext.getServletRegistrations()
@@ -192,11 +196,12 @@ public abstract class FilterChainManager<ServletContextType extends ServletConte
             key.setServletName(servlet.getServletConfig().getServletName());
         }
 
-        if (!filterCache.containsKey(key)) {
+        List<FilterHolder> filters = filterCache.get(key);
+        if (filters == null) {
             return null;
         }
 
-        return new FilterChainHolder(filterCache.get(key));
+        return new FilterChainHolder(filters);
     }
 
 
