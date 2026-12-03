@@ -27,7 +27,6 @@ import javax.servlet.descriptor.JspConfigDescriptor;
 import java.io.File;
 import java.io.InputStream;
 import java.net.MalformedURLException;
-import java.net.URISyntaxException;
 import java.net.URL;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -47,6 +46,13 @@ public class AwsServletContext
     public static final int SERVLET_API_MAJOR_VERSION = 3;
     public static final int SERVLET_API_MINOR_VERSION = 1;
     public static final String SERVER_INFO = LambdaContainerHandler.SERVER_INFO + "/" + SERVLET_API_MAJOR_VERSION + "." + SERVLET_API_MINOR_VERSION;
+
+
+    //-------------------------------------------------------------
+    // Constants - Private
+    //-------------------------------------------------------------
+    // Servlet spec location for web content packaged in jars.
+    private static final String WEB_ROOT = "META-INF/resources";
 
 
     //-------------------------------------------------------------
@@ -151,15 +157,41 @@ public class AwsServletContext
     }
 
 
+    /**
+     * Returns a web resource. Lookups are resolved against <code>META-INF/resources</code> on the classpath, the
+     * Servlet spec location for web content packaged in jars.
+     */
     @Override
     public URL getResource(String s) throws MalformedURLException {
-        return AwsServletContext.class.getResource(s);
+        String webRootPath = toWebRootPath(s);
+        return webRootPath == null ? null : getClassLoader().getResource(webRootPath);
     }
 
 
     @Override
     public InputStream getResourceAsStream(String s) {
-        return AwsServletContext.class.getResourceAsStream(s);
+        String webRootPath = toWebRootPath(s);
+        return webRootPath == null ? null : getClassLoader().getResourceAsStream(webRootPath);
+    }
+
+
+    /**
+     * Maps a Servlet resource path such as <code>/index.html</code> to <code>META-INF/resources/index.html</code>.
+     * Returns null for paths that do not start with "/" or that could escape the web root.
+     */
+    static String toWebRootPath(String path) {
+        if (path == null || !path.startsWith("/")) {
+            return null;
+        }
+        if (path.indexOf('\\') >= 0 || path.indexOf('\0') >= 0) {
+            return null;
+        }
+        for (String segment : path.split("/")) {
+            if ("..".equals(segment)) {
+                return null;
+            }
+        }
+        return WEB_ROOT + path;
     }
 
 
@@ -258,16 +290,8 @@ public class AwsServletContext
 
     @Override
     public String getRealPath(String s) {
-        String absPath = null;
-        URL fileUrl = ClassLoader.getSystemResource(s);
-        if (fileUrl != null) {
-            try {
-                absPath = new File(fileUrl.toURI()).getAbsolutePath();
-            } catch (URISyntaxException e) {
-                log.error("Error while looking for real path {}: {}", SecurityUtils.encode(s), SecurityUtils.encode(e.getMessage()));
-            }
-        }
-        return absPath;
+        // There is no web root directory on disk in Lambda, so no real path is available.
+        return null;
     }
 
 
