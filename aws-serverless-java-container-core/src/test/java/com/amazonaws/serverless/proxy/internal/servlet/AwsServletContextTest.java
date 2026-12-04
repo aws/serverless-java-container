@@ -14,6 +14,8 @@ import jakarta.servlet.http.HttpServletResponse;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CountDownLatch;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -273,6 +275,45 @@ public class AwsServletContextTest {
         public String getId() {
             return id;
         }
+    }
+
+    @Test
+    void getResource_fileInWebRoot_expectFound() throws IOException {
+        assertNotNull(STATIC_CTX.getResource("/web-root-test.txt"));
+        try (InputStream in = STATIC_CTX.getResourceAsStream("/web-root-test.txt")) {
+            assertNotNull(in);
+            assertEquals("public", new String(in.readAllBytes(), StandardCharsets.UTF_8).trim());
+        }
+    }
+
+    @Test
+    void getResource_classpathRootFile_expectNull() throws IOException {
+        // This class file is on the classpath but outside META-INF/resources.
+        String classFile = "/" + AwsServletContextTest.class.getName().replace('.', '/') + ".class";
+        assertNotNull(AwsServletContextTest.class.getResource(classFile), "test setup: class file should exist");
+        assertNull(STATIC_CTX.getResource(classFile));
+        assertNull(STATIC_CTX.getResourceAsStream(classFile));
+    }
+
+    @Test
+    void getResource_pathEscapingWebRoot_expectNull() throws IOException {
+        String classFile = "/../../" + AwsServletContextTest.class.getName().replace('.', '/') + ".class";
+        assertNull(STATIC_CTX.getResource(classFile));
+        assertNull(STATIC_CTX.getResourceAsStream(classFile));
+        assertNull(STATIC_CTX.getResource("/a/../../web-root-test.txt"));
+        assertNull(STATIC_CTX.getResource("/..\\..\\web-root-test.txt"));
+    }
+
+    @Test
+    void getResource_pathWithoutLeadingSlash_expectNull() throws IOException {
+        assertNull(STATIC_CTX.getResource("web-root-test.txt"));
+        assertNull(STATIC_CTX.getResource(null));
+    }
+
+    @Test
+    void getRealPath_anyPath_expectNull() {
+        assertNull(STATIC_CTX.getRealPath("/web-root-test.txt"));
+        assertNull(STATIC_CTX.getRealPath("/"));
     }
 
     public static class TestFilter implements Filter {
