@@ -233,4 +233,34 @@ public class ServletAppTest {
             assertNull(resp.getHeaders());
         }
     }
+
+    @MethodSource("data")
+    @ParameterizedTest
+    void staticResource_classpathRootFile_notServed(String reqType) {
+        initServletAppTest(reqType);
+        AwsProxyRequestBuilder req = new AwsProxyRequestBuilder("/classpath-root-test.properties", "GET");
+        AwsProxyResponse resp = handler.handleRequest(req, lambdaContext);
+        assertEquals(404, resp.getStatusCode());
+        assertFalse(resp.getBody() != null && resp.getBody().contains("classpath-root"));
+    }
+
+    @MethodSource("data")
+    @ParameterizedTest
+    void staticResource_classFile_notServed(String reqType) {
+        initServletAppTest(reqType);
+        String classFile = "/" + ServletApplication.class.getName().replace('.', '/') + ".class";
+        AwsProxyRequestBuilder req = new AwsProxyRequestBuilder(classFile, "GET");
+        AwsProxyResponse resp = handler.handleRequest(req, lambdaContext);
+        assertEquals(404, resp.getStatusCode());
+    }
+
+    @MethodSource("data")
+    @ParameterizedTest
+    void staticResource_metaInfResourcesFile_served(String reqType) {
+        initServletAppTest(reqType);
+        AwsProxyRequestBuilder req = new AwsProxyRequestBuilder("/public-test.txt", "GET");
+        AwsProxyResponse resp = handler.handleRequest(req, lambdaContext);
+        assertEquals(200, resp.getStatusCode());
+        assertTrue(resp.getBody().contains("public-static-file"));
+    }
 }
