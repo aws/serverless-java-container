@@ -19,7 +19,7 @@ import javax.servlet.http.HttpServletRequest;
 
 import java.io.IOException;
 import java.util.Collections;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -47,9 +47,14 @@ public abstract class FilterChainManager<ServletContextType extends ServletConte
     // Variables - Private
     //-------------------------------------------------------------
 
+    // Every distinct request path gets its own entry, including each spelling of the same route, so the cache keeps
+    // only the most recently used chains. Evicting one just means it is worked out again on the next request for it.
+    static final int MAX_FILTER_CACHE_ENTRIES = 1000;
+
     // we use the synchronizedMap because we do not expect high concurrency on this object. Lambda only allows one
     // event at a time per container
-    private Map<TargetCacheKey, List<FilterHolder>> filterCache = Collections.synchronizedMap(new HashMap<TargetCacheKey, List<FilterHolder>>());
+    private Map<TargetCacheKey, List<FilterHolder>> filterCache =
+            Collections.synchronizedMap(new BoundedFilterCache(MAX_FILTER_CACHE_ENTRIES));
     private int filtersSize = -1;
     protected ServletContextType servletContext;
 
@@ -90,22 +95,12 @@ public abstract class FilterChainManager<ServletContextType extends ServletConte
      * @return A <code>FilterChainHolder</code> object that can be used to apply the filters to the request
      */
     FilterChainHolder getFilterChain(final HttpServletRequest request, Servlet servlet) {
-        // Filter selection and servlet resolution used to read the path from different sources, which is the bypass
-        // this fixes. They cannot just be pointed at one source, because consumers downstream disagree about which
-        // form they route on, so a filter applies if its url-pattern matches under any of three spellings.
-        //
-        // The canonical path is the one servlet resolution here uses, since getPathInfo() is decoded and normalized.
-        // The decoded-but-not-normalized path is needed because Spring MVC matches on the undecoded request URI and
-        // leaves dot segments to a servlet container that does not exist in Lambda. "/admin/../public/info" still
-        // reaches an "/admin/**" handler even though its canonical form is "/public/info", so matching on the
-        // canonical path alone leaves that request reaching an admin handler with its filter skipped.
-        //
-        // The third spelling is the decoded path with path parameters removed from each segment. Spring removes
-        // them before matching a handler, and the servlet specification has a container remove them before matching
-        // url-patterns, but neither of the first two spellings does.
-        //
-        // Matching under any spelling over-selects, so a filter may run for a request that is ultimately routed
-        // elsewhere. Under-selecting is the authorization bypass, so that is the direction chosen.
+        // Frameworks downstream read the request path in different ways, so a filter applies if its url-pattern
+        // matches any form they might route on: the canonical path (what getPathInfo() returns), the decoded path,
+        // the decoded path with path parameters removed, and the raw path with path parameters removed and then
+        // decoded, as Spring and Jersey do, left as is, normalized, or with repeated slashes collapsed but dot
+        // segments kept, as Spring's AntPathMatcher does. This over-selects on purpose: skipping a filter for a
+        // request that still reaches its handler is the failure to avoid.
         String rawPath = AwsHttpServletRequest.contextRelativeRequestUri(request);
         String decodedPath = AwsHttpServletRequest.decodePath(rawPath);
         String canonicalPath = request.getPathInfo();
@@ -113,13 +108,23 @@ public abstract class FilterChainManager<ServletContextType extends ServletConte
             canonicalPath = AwsHttpServletRequest.canonicalizePath(rawPath);
         }
         String parameterFreePath = AwsHttpServletRequest.stripPathParameters(decodedPath);
-        // The parameter-free spelling is derived from the decoded one, so these two determine the result.
-        String targetPath = canonicalPath + "|" + decodedPath;
+        String rawParameterFreePath = AwsHttpServletRequest.stripPathParameters(rawPath);
+        String parameterFreeDecodedPath = AwsHttpServletRequest.decodePath(rawParameterFreePath);
+        String parameterFreeCanonicalPath = AwsHttpServletRequest.canonicalizePath(rawParameterFreePath);
+        String parameterFreeCollapsedPath = AwsHttpServletRequest.cleanUri(parameterFreeDecodedPath);
+        // The cache key has to determine the result. Every spelling is computed from the raw path except the
+        // canonical one, which comes from getPathInfo(), so the key is those two. The length prefix stops a "|"
+        // inside either path from making two different pairs produce the same key.
+        String targetPath = canonicalPath.length() + ":" + canonicalPath + "|" + rawPath;
         DispatcherType type = request.getDispatcherType();
 
-        // only return the cached result if the filter list hasn't changed in the meanwhile
-        if (getFilterHolders().size() == filtersSize && getFilterChainCache(type, targetPath, servlet) != null) {
-            return getFilterChainCache(type, targetPath, servlet);
+        // only return the cached result if the filter list hasn't changed in the meanwhile. Look it up once: the
+        // cache can evict an entry, so a second lookup is not guaranteed to find what the first one did
+        if (getFilterHolders().size() == filtersSize) {
+            FilterChainHolder cachedChain = getFilterChainCache(type, targetPath, servlet);
+            if (cachedChain != null) {
+                return cachedChain;
+            }
         }
 
         AwsServletRegistration servletRegistration = (AwsServletRegistration)servletContext.getServletRegistrations()
@@ -145,7 +150,9 @@ public abstract class FilterChainManager<ServletContextType extends ServletConte
             }
             for (String path : holder.getRegistration().getUrlPatternMappings()) {
                 if (pathMatches(canonicalPath, path) || pathMatches(decodedPath, path)
-                        || pathMatches(parameterFreePath, path)) {
+                        || pathMatches(parameterFreePath, path) || pathMatches(parameterFreeDecodedPath, path)
+                        || pathMatches(parameterFreeCanonicalPath, path)
+                        || pathMatches(parameterFreeCollapsedPath, path)) {
                     chainHolder.addFilter(holder);
                     break;
                 }
@@ -189,11 +196,12 @@ public abstract class FilterChainManager<ServletContextType extends ServletConte
             key.setServletName(servlet.getServletConfig().getServletName());
         }
 
-        if (!filterCache.containsKey(key)) {
+        List<FilterHolder> filters = filterCache.get(key);
+        if (filters == null) {
             return null;
         }
 
-        return new FilterChainHolder(filterCache.get(key));
+        return new FilterChainHolder(filters);
     }
 
 
@@ -282,6 +290,29 @@ public abstract class FilterChainManager<ServletContextType extends ServletConte
     //-------------------------------------------------------------
     // Inner Class -
     //-------------------------------------------------------------
+
+    /** The number of cached filter chains. For tests. */
+    int getFilterCacheSize() {
+        return filterCache.size();
+    }
+
+
+    /** A least-recently-used map that drops its eldest entry once it holds more than the given number. */
+    private static final class BoundedFilterCache extends LinkedHashMap<TargetCacheKey, List<FilterHolder>> {
+        private static final long serialVersionUID = 1L;
+        private final int maxEntries;
+
+        BoundedFilterCache(int maxEntries) {
+            super(16, 0.75f, true);
+            this.maxEntries = maxEntries;
+        }
+
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<TargetCacheKey, List<FilterHolder>> eldest) {
+            return size() > maxEntries;
+        }
+    }
+
 
     /**
      * Object used as a key for the filter chain cache. It contains a target path and dispatcher type property. It overrides
