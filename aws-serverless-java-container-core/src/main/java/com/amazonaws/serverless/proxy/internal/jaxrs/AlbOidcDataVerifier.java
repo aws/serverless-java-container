@@ -32,6 +32,7 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 
@@ -100,10 +101,10 @@ class AlbOidcDataVerifier {
         try {
             return verifyOrThrow(token.trim(), targetGroupArn, expectedAlbArn);
         } catch (InvalidTokenException e) {
-            log.warn("Ignoring ALB x-amzn-oidc-data header: {}", e.getMessage());
+            log.debug("Ignoring ALB x-amzn-oidc-data header: {}", e.getMessage());
             return null;
         } catch (Exception e) {
-            log.warn("Ignoring ALB x-amzn-oidc-data header: could not verify token ({})", e.getClass().getSimpleName());
+            log.debug("Ignoring ALB x-amzn-oidc-data header: could not verify token ({})", e.getClass().getSimpleName());
             return null;
         }
     }
@@ -122,8 +123,7 @@ class AlbOidcDataVerifier {
             throw new InvalidTokenException("unexpected alg");
         }
 
-        // check the signer before fetching any key, so that a forged token cannot make us fetch keys for another
-        // account or region
+        // reject tokens from other accounts or regions before making any network call
         String signer = asString(header.get("signer"));
         Arn targetGroup = Arn.parse(targetGroupArn);
         Arn signerArn = Arn.parse(signer);
@@ -157,6 +157,7 @@ class AlbOidcDataVerifier {
         if (signature.length != ES256_SIGNATURE_LENGTH) {
             throw new InvalidTokenException("invalid signature length");
         }
+        // 1.x supports Java 8, which does not have SHA256withECDSAinP1363Format, so convert the signature to DER
         Signature verifier = Signature.getInstance("SHA256withECDSA");
         verifier.initVerify(key);
         verifier.update((parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII));
@@ -166,10 +167,15 @@ class AlbOidcDataVerifier {
 
         // ALB puts exp in the JWT header. Fall back to the payload in case that changes.
         Object exp = header.containsKey("exp") ? header.get("exp") : payload.get("exp");
-        if (!(exp instanceof Number)) {
+        long expSeconds;
+        if (exp instanceof Number) {
+            expSeconds = ((Number) exp).longValue();
+        } else if (exp instanceof String && ((String) exp).matches("\\d{1,18}")) {
+            expSeconds = Long.parseLong((String) exp);
+        } else {
             throw new InvalidTokenException("missing exp");
         }
-        if (clock.getAsLong() / 1000L >= ((Number) exp).longValue()) {
+        if (clock.getAsLong() / 1000L >= expSeconds) {
             throw new InvalidTokenException("token expired");
         }
 
@@ -290,41 +296,78 @@ class AlbOidcDataVerifier {
     }
 
     /**
-     * Downloads ALB public keys from the regional ELB public key endpoint and caches them. Only keys that were
-     * found are cached.
+     * Downloads ALB public keys from the regional ELB public key endpoint and caches them. Failed lookups are also
+     * cached for a short time, so repeated requests for a missing key do not each make a network call.
      */
     static class HttpPublicKeyProvider implements PublicKeyProvider {
         private static final int TIMEOUT_MS = 2000;
         private static final int MAX_KEY_BYTES = 4096;
         private static final int MAX_CACHED_KEYS = 32;
+        static final long MISS_CACHE_MS = 2 * 60 * 1000L;
 
-        private final Map<String, PublicKey> cache = Collections.synchronizedMap(
-                new LinkedHashMap<String, PublicKey>(16, 0.75f, true) {
-                    @Override
-                    protected boolean removeEldestEntry(Map.Entry<String, PublicKey> eldest) {
-                        return size() > MAX_CACHED_KEYS;
-                    }
-                });
+        @FunctionalInterface
+        interface KeyDownloader {
+            String download(String url) throws Exception;
+        }
+
+        private final Map<String, PublicKey> cache = lruMap();
+        private final Map<String, Long> missesUntil = lruMap();
+        // log the first key problem as a warning so it is visible, and later ones at debug so clients cannot flood logs
+        private final AtomicBoolean warned = new AtomicBoolean();
+        private final KeyDownloader downloader;
+        private final LongSupplier clock;
+
+        HttpPublicKeyProvider() {
+            this(HttpPublicKeyProvider::download, System::currentTimeMillis);
+        }
+
+        HttpPublicKeyProvider(KeyDownloader downloader, LongSupplier currentTimeMillis) {
+            this.downloader = downloader;
+            this.clock = currentTimeMillis;
+        }
 
         @Override
         public PublicKey getKey(String partition, String region, String keyId) {
             String url = keyUrl(partition, region, keyId);
             if (url == null) {
-                log.warn("No known ALB public key endpoint for partition {} region {}", partition, region);
+                logKeyProblem("No known ALB public key endpoint for partition {} region {}", partition, region);
                 return null;
             }
             PublicKey cached = cache.get(url);
             if (cached != null) {
                 return cached;
             }
-            try {
-                PublicKey key = parsePemPublicKey(download(url));
-                cache.put(url, key);
-                return key;
-            } catch (Exception e) {
-                log.warn("Could not get ALB public key from {} ({})", url, e.getClass().getSimpleName());
+            Long missUntil = missesUntil.get(url);
+            if (missUntil != null && clock.getAsLong() < missUntil) {
                 return null;
             }
+            try {
+                PublicKey key = parsePemPublicKey(downloader.download(url));
+                cache.put(url, key);
+                missesUntil.remove(url);
+                return key;
+            } catch (Exception e) {
+                missesUntil.put(url, clock.getAsLong() + MISS_CACHE_MS);
+                logKeyProblem("Could not get ALB public key from {} ({})", url, e.getClass().getSimpleName());
+                return null;
+            }
+        }
+
+        private void logKeyProblem(String message, Object first, Object second) {
+            if (warned.compareAndSet(false, true)) {
+                log.warn(message, first, second);
+            } else {
+                log.debug(message, first, second);
+            }
+        }
+
+        private static <V> Map<String, V> lruMap() {
+            return Collections.synchronizedMap(new LinkedHashMap<String, V>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, V> eldest) {
+                    return size() > MAX_CACHED_KEYS;
+                }
+            });
         }
 
         static String keyUrl(String partition, String region, String keyId) {

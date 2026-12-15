@@ -295,19 +295,6 @@ public class AwsProxyRequestBuilder {
             }
             this.request.getRequestContext().getAuthorizer().getClaims().setSubject(principal);
         }
-        if (this.request.getRequestSource() == RequestSource.ALB) {
-            header("x-amzn-oidc-identity", principal);
-            try {
-                header(
-                        "x-amzn-oidc-accesstoken",
-                        Base64.getMimeEncoder().encodeToString(
-                                "test-token".getBytes(ContainerConfig.DEFAULT_CONTENT_CHARSET)
-                        )
-                );
-            } catch (UnsupportedEncodingException e) {
-                throw new RuntimeException(e);
-            }
-        }
         return this;
     }
 
