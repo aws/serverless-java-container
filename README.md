@@ -44,6 +44,18 @@ public class StreamLambdaHandler implements RequestStreamHandler {
 }
 ``` 
 
+## Application Load Balancer authentication
+
+When an [Application Load Balancer authenticates users](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/listener-authenticate-users.html), the library sets the user principal from the signed `x-amzn-oidc-data` header, after verifying its signature, signer and expiry. The principal name is the token's `sub` claim. The unsigned `x-amzn-oidc-identity` and `x-amzn-oidc-accesstoken` headers are not used for authentication. If the header is missing or not valid, the request is treated as unauthenticated.
+
+To verify the signature, the function downloads the ALB public key from `https://public-keys.auth.elb.<region>.amazonaws.com`. Functions in a VPC need outbound internet access, for example through a NAT gateway, or ALB users will be treated as unauthenticated. If your function uses an HTTPS proxy, set the standard `https.proxyHost` and `https.proxyPort` Java system properties.
+
+By default, tokens signed by any ALB in the same account and region as the target group are accepted. If your account has more than one ALB, restrict this to your ALB:
+
+```java
+LambdaContainerHandler.getContainerConfig().setAlbArn("arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/my-alb/50dc6c495c0c9188");
+```
+
 ## Public Examples
 
 ### Blogs
