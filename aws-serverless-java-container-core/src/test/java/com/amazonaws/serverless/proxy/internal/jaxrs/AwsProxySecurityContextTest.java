@@ -300,6 +300,46 @@ public class AwsProxySecurityContextTest {
     }
 
     @Test
+    void verifier_expAsNumericString_isAccepted() {
+        String header = "{\"alg\":\"ES256\",\"kid\":\"" + KEY_ID + "\",\"signer\":\"" + ALB_ARN + "\",\"exp\":\"" + (NOW_S + 60) + "\"}";
+        assertEquals(ALB_SUB, VERIFIER.verify(sign(ALB_KEY.getPrivate(), header, "{\"sub\":\"" + ALB_SUB + "\"}"), TARGET_GROUP_ARN, null));
+        String expired = "{\"alg\":\"ES256\",\"kid\":\"" + KEY_ID + "\",\"signer\":\"" + ALB_ARN + "\",\"exp\":\"" + (NOW_S - 1) + "\"}";
+        assertNull(VERIFIER.verify(sign(ALB_KEY.getPrivate(), expired, "{\"sub\":\"" + ALB_SUB + "\"}"), TARGET_GROUP_ARN, null));
+        String notANumber = "{\"alg\":\"ES256\",\"kid\":\"" + KEY_ID + "\",\"signer\":\"" + ALB_ARN + "\",\"exp\":\"soon\"}";
+        assertNull(VERIFIER.verify(sign(ALB_KEY.getPrivate(), notANumber, "{\"sub\":\"" + ALB_SUB + "\"}"), TARGET_GROUP_ARN, null));
+    }
+
+    @Test
+    void keyProvider_cachesFoundKeys() {
+        AtomicInteger downloads = new AtomicInteger();
+        String pem = "-----BEGIN PUBLIC KEY-----\n" + Base64.getMimeEncoder().encodeToString(ALB_KEY.getPublic().getEncoded()) + "\n-----END PUBLIC KEY-----\n";
+        AlbOidcDataVerifier.HttpPublicKeyProvider provider = new AlbOidcDataVerifier.HttpPublicKeyProvider(url -> {
+            downloads.incrementAndGet();
+            return pem;
+        }, () -> NOW_MS);
+        assertEquals(ALB_KEY.getPublic(), provider.getKey("aws", "us-east-1", KEY_ID));
+        assertEquals(ALB_KEY.getPublic(), provider.getKey("aws", "us-east-1", KEY_ID));
+        assertEquals(1, downloads.get());
+    }
+
+    @Test
+    void keyProvider_cachesMissesForAShortTime() {
+        AtomicInteger downloads = new AtomicInteger();
+        long[] now = {NOW_MS};
+        AlbOidcDataVerifier.HttpPublicKeyProvider provider = new AlbOidcDataVerifier.HttpPublicKeyProvider(url -> {
+            downloads.incrementAndGet();
+            throw new java.io.IOException("not found");
+        }, () -> now[0]);
+        assertNull(provider.getKey("aws", "us-east-1", KEY_ID));
+        assertNull(provider.getKey("aws", "us-east-1", KEY_ID));
+        assertEquals(1, downloads.get());
+
+        now[0] += AlbOidcDataVerifier.HttpPublicKeyProvider.MISS_CACHE_MS;
+        assertNull(provider.getKey("aws", "us-east-1", KEY_ID));
+        assertEquals(2, downloads.get());
+    }
+
+    @Test
     void verifier_keyUrl_knownPartitions() {
         assertEquals("https://public-keys.auth.elb.eu-west-1.amazonaws.com/" + KEY_ID,
                 AlbOidcDataVerifier.HttpPublicKeyProvider.keyUrl("aws", "eu-west-1", KEY_ID));
