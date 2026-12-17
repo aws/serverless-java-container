@@ -345,7 +345,11 @@ public class AwsProxySecurityContextTest {
                 AlbOidcDataVerifier.HttpPublicKeyProvider.keyUrl("aws", "eu-west-1", KEY_ID));
         assertEquals("https://s3-us-gov-west-1.amazonaws.com/aws-elb-public-keys-prod-us-gov-west-1/" + KEY_ID,
                 AlbOidcDataVerifier.HttpPublicKeyProvider.keyUrl("aws-us-gov", "us-gov-west-1", KEY_ID));
-        assertNull(AlbOidcDataVerifier.HttpPublicKeyProvider.keyUrl("aws-cn", "cn-north-1", KEY_ID));
+        assertEquals("https://aws-elb-public-keys-prod-cn-north-1.s3.cn-north-1.amazonaws.com.cn/" + KEY_ID,
+                AlbOidcDataVerifier.HttpPublicKeyProvider.keyUrl("aws-cn", "cn-north-1", KEY_ID));
+        assertEquals("https://aws-elb-public-keys-prod-cn-northwest-1.s3.cn-northwest-1.amazonaws.com.cn/" + KEY_ID,
+                AlbOidcDataVerifier.HttpPublicKeyProvider.keyUrl("aws-cn", "cn-northwest-1", KEY_ID));
+        assertNull(AlbOidcDataVerifier.HttpPublicKeyProvider.keyUrl("aws-iso", "us-iso-east-1", KEY_ID));
     }
 
     @Test
