@@ -377,6 +377,9 @@ class AlbOidcDataVerifier {
             if ("aws-us-gov".equals(partition) && ("us-gov-west-1".equals(region) || "us-gov-east-1".equals(region))) {
                 return "https://s3-" + region + ".amazonaws.com/aws-elb-public-keys-prod-" + region + "/" + keyId;
             }
+            if ("aws-cn".equals(partition) && ("cn-north-1".equals(region) || "cn-northwest-1".equals(region))) {
+                return "https://aws-elb-public-keys-prod-" + region + ".s3." + region + ".amazonaws.com.cn/" + keyId;
+            }
             return null;
         }
 
