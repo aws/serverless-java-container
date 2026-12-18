@@ -63,6 +63,7 @@ public class ContainerConfig {
     private final HashSet<String> binaryContentTypes;
     private int initializationTimeout;
     private boolean disableExceptionMapper;
+    private String albArn;
 
     public ContainerConfig() {
         validFilePaths = new ArrayList<>();
@@ -330,5 +331,28 @@ public class ContainerConfig {
      */
     public void setDisableExceptionMapper(boolean disable) {
         this.disableExceptionMapper = disable;
+    }
+
+    /**
+     * Returns the ARN of the Application Load Balancer that is expected to sign the <code>x-amzn-oidc-data</code>
+     * header, or null if not set.
+     *
+     * @return The expected ALB ARN
+     */
+    public String getAlbArn() {
+        return albArn;
+    }
+
+    /**
+     * Sets the ARN of the Application Load Balancer that is expected to sign the <code>x-amzn-oidc-data</code> header.
+     * When set, ALB requests are only treated as authenticated if the token's <code>signer</code> is exactly this ARN.
+     * When not set, the signer must be an ALB in the same partition, region and account as the target group that
+     * invoked the function.
+     *
+     * @param albArn The ARN of the ALB, for example
+     *               <code>arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/my-alb/50dc6c495c0c9188</code>
+     */
+    public void setAlbArn(String albArn) {
+        this.albArn = albArn;
     }
 }

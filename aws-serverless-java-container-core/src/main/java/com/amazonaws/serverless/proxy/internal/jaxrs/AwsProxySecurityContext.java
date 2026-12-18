@@ -12,6 +12,7 @@
  */
 package com.amazonaws.serverless.proxy.internal.jaxrs;
 
+import com.amazonaws.serverless.proxy.internal.LambdaContainerHandler;
 import com.amazonaws.serverless.proxy.model.AwsProxyRequest;
 import com.amazonaws.serverless.proxy.model.CognitoAuthorizerClaims;
 import com.amazonaws.serverless.proxy.model.RequestSource;
@@ -28,6 +29,10 @@ import java.security.Principal;
  *  * AWS_IAM: User ARN
  *  * CUSTOM_AUTHORIZER: Custom user principal
  *  * COGNITO_USER_POOL: Cognito identity id
+ *
+ * For ALB requests, the user is only treated as authenticated when the signed <code>x-amzn-oidc-data</code> header is
+ * valid (see {@link AlbOidcDataVerifier}). The Principal is the <code>sub</code> claim from that token. The unsigned
+ * <code>x-amzn-oidc-identity</code> and <code>x-amzn-oidc-accesstoken</code> headers are not used for authentication.
  */
 public class AwsProxySecurityContext
         implements SecurityContext {
@@ -42,6 +47,7 @@ public class AwsProxySecurityContext
 
     static final String ALB_ACESS_TOKEN_HEADER = "x-amzn-oidc-accesstoken";
     static final String ALB_IDENTITY_HEADER = "x-amzn-oidc-identity";
+    static final String ALB_DATA_HEADER = "x-amzn-oidc-data";
 
 
     //-------------------------------------------------------------
@@ -50,6 +56,9 @@ public class AwsProxySecurityContext
 
     private Context lambdaContext;
     private AwsProxyRequest event;
+    private final AlbOidcDataVerifier albVerifier;
+    private boolean albSubjectResolved;
+    private String albSubject;
 
 
     public Context getLambdaContext() {
@@ -66,8 +75,13 @@ public class AwsProxySecurityContext
     //-------------------------------------------------------------
 
     public AwsProxySecurityContext(final Context lambdaContext, final AwsProxyRequest event) {
+        this(lambdaContext, event, AlbOidcDataVerifier.getDefault());
+    }
+
+    AwsProxySecurityContext(final Context lambdaContext, final AwsProxyRequest event, final AlbOidcDataVerifier albVerifier) {
         this.lambdaContext = lambdaContext;
         this.event = event;
+        this.albVerifier = albVerifier;
     }
 
 
@@ -88,7 +102,7 @@ public class AwsProxySecurityContext
                     case API_GATEWAY:
                         return event.getRequestContext().getAuthorizer().getPrincipalId();
                     case ALB:
-                        return event.getMultiValueHeaders().getFirst(ALB_IDENTITY_HEADER);
+                        return getAlbSubject();
                     }
                 } else if (getAuthenticationScheme().equals(AUTH_SCHEME_AWS_IAM)) {
                     // if we received credentials from Cognito Federated Identities then we return the identity id
@@ -139,11 +153,27 @@ public class AwsProxySecurityContext
                 return null;
             }
         case ALB:
-            if (event.getMultiValueHeaders().containsKey(ALB_ACESS_TOKEN_HEADER)) {
+            if (getAlbSubject() != null) {
                 return AUTH_SCHEME_CUSTOM;
             }
         }
         return null;
+    }
+
+
+    /**
+     * Returns the subject from the verified x-amzn-oidc-data header, or null if the header is missing or not valid.
+     * ALB adds its header after any value sent by the client, so the last value is used.
+     */
+    private String getAlbSubject() {
+        if (!albSubjectResolved) {
+            albSubjectResolved = true;
+            String token = event.getMultiValueHeaders() == null ? null : event.getMultiValueHeaders().getLast(ALB_DATA_HEADER);
+            String targetGroupArn = event.getRequestContext() == null || event.getRequestContext().getElb() == null
+                    ? null : event.getRequestContext().getElb().getTargetGroupArn();
+            albSubject = albVerifier.verify(token, targetGroupArn, LambdaContainerHandler.getContainerConfig().getAlbArn());
+        }
+        return albSubject;
     }
 
 
