@@ -237,7 +237,7 @@ public abstract class AwsHttpServletRequest implements HttpServletRequest {
 
     @Override
     public String getLocalAddr() {
-        return null;
+        return "127.0.0.1";
     }
 
 

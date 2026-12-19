@@ -468,4 +468,22 @@ public class AwsHttpServletRequestTest {
         assertArrayEquals(new String[]{"test2"}, result2);
     }
 
+
+    @Test
+    void getLocalAddr_returnsNonNullIpv4Address() {
+        AwsProxyHttpServletRequest request =
+                new AwsProxyHttpServletRequest(new AwsProxyRequest(), mockContext, null, config);
+
+        assertEquals("127.0.0.1", request.getLocalAddr());
+    }
+
+    @Test
+    void requestWrapper_getLocalAddr_delegatesToOriginalRequest() {
+        AwsProxyHttpServletRequest request =
+                new AwsProxyHttpServletRequest(new AwsProxyRequest(), mockContext, null, config);
+        AwsHttpServletRequestWrapper wrapper = new AwsHttpServletRequestWrapper(request, "/test");
+
+        assertEquals(request.getLocalAddr(), wrapper.getLocalAddr());
+    }
+
 }
