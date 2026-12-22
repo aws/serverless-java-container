@@ -126,11 +126,19 @@ public class JerseyAwsProxyTest {
     }
 
     private JerseyLambdaContainerHandler getHandler() {
+        // The handlers are created on first use; a test that configures the handler before sending its
+        // first request (e.g. stripBasePath_*) must not depend on an earlier test having created it.
         switch (type) {
             case "API_GW":
             case "ALB":
+                if (handler == null) {
+                    handler = JerseyLambdaContainerHandler.getAwsProxyHandler(app);
+                }
                 return handler;
             case "HTTP_API":
+                if (httpApiHandler == null) {
+                    httpApiHandler = JerseyLambdaContainerHandler.getHttpApiV2ProxyHandler(httpApiApp);
+                }
                 return httpApiHandler;
             default:
                 throw new RuntimeException("Unknown request type: " + type);
