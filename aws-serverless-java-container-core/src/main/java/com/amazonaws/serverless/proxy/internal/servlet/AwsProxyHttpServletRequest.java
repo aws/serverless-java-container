@@ -99,11 +99,8 @@ public class AwsProxyHttpServletRequest extends AwsHttpServletRequest {
         if (request.getMultiValueHeaders() == null) {
             return new Cookie[0];
         }
-        String cookieHeader = request.getMultiValueHeaders().getFirst(HttpHeaders.COOKIE);
-        if (cookieHeader == null) {
-            return new Cookie[0];
-        }
-        return this.parseCookieHeaderValue(cookieHeader);
+        // every Cookie header, not just the first, so filters see the same cookies as the JAX-RS or Spring layer
+        return this.parseCookieHeaderValues(request.getMultiValueHeaders().get(HttpHeaders.COOKIE));
     }
 
 

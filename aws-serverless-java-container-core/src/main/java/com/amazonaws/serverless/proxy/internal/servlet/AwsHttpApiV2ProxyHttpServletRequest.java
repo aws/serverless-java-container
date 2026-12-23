@@ -82,7 +82,8 @@ public class AwsHttpApiV2ProxyHttpServletRequest extends AwsHttpServletRequest {
         if (headers == null || !headers.containsKey(HttpHeaders.COOKIE)) {
             rhc = new Cookie[0];
         } else {
-            rhc = getCookieProcessor().parseCookieHeader(headers.getFirst(HttpHeaders.COOKIE));
+            // every value: headersMapToMultiValue splits a header API Gateway combined with commas into several
+            rhc = parseCookieHeaderValues(headers.get(HttpHeaders.COOKIE));
         }
 
         Cookie[] rc;

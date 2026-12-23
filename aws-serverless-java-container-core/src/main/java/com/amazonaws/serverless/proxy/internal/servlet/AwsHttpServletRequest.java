@@ -301,6 +301,27 @@ public abstract class AwsHttpServletRequest implements HttpServletRequest {
         return getCookieProcessor().parseCookieHeader(headerValue);
     }
 
+    /**
+     * Given every value of the HTTP Cookie header, parses all of them into one array of Cookie objects, in the order
+     * the values were received. A request can carry more than one Cookie header: HTTP/2 clients may split cookies
+     * across several, and an ALB target group with multi-value headers enabled passes each one through. The values
+     * are joined with "; ", as RFC 9113 section 8.2.3 requires, so every cookie in the request is returned, the
+     * same as a servlet container does, and the same cookies that code reading the raw headers sees.
+     * @param headerValues The values of the HTTP Cookie header, or null
+     * @return An array of Cookie objects from all the values
+     */
+    protected Cookie[] parseCookieHeaderValues(List<String> headerValues) {
+        if (headerValues == null || headerValues.isEmpty()) {
+            return new Cookie[0];
+        }
+        String joined = headerValues.stream()
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(v -> !v.isEmpty())
+                .collect(Collectors.joining("; "));
+        return parseCookieHeaderValue(joined);
+    }
+
 
     /**
      * Given a map of key/values query string parameters from API Gateway, creates a query string as it would have

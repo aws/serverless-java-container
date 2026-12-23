@@ -2,6 +2,7 @@ package com.amazonaws.serverless.proxy.internal.servlet;
 
 import com.amazonaws.serverless.proxy.internal.LambdaContainerHandler;
 import com.amazonaws.serverless.proxy.model.AwsProxyRequest;
+import com.amazonaws.serverless.proxy.model.HttpApiV2ProxyRequest;
 import com.amazonaws.serverless.proxy.internal.testutils.AwsProxyRequestBuilder;
 
 import com.amazonaws.services.lambda.runtime.Context;
@@ -9,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
@@ -54,6 +56,12 @@ public class AwsProxyHttpServletRequestTest {
             .cookie(FORM_PARAM_TEST, FORM_PARAM_NAME_VALUE);
     private static final AwsProxyRequestBuilder REQUEST_MALFORMED_COOKIE = new AwsProxyRequestBuilder("/hello", "GET")
             .header(HttpHeaders.COOKIE, QUERY_STRING_NAME_VALUE);
+    private static final AwsProxyRequestBuilder REQUEST_MULTIPLE_COOKIE_HEADERS = new AwsProxyRequestBuilder("/hello", "GET")
+            .header(HttpHeaders.COOKIE, FORM_PARAM_NAME + "=" + FORM_PARAM_NAME_VALUE)
+            .header(HttpHeaders.COOKIE, FORM_PARAM_TEST + "=" + FORM_PARAM_NAME_VALUE);
+    private static final AwsProxyRequestBuilder REQUEST_REPEATED_COOKIE_ACROSS_HEADERS = new AwsProxyRequestBuilder("/hello", "GET")
+            .header(HttpHeaders.COOKIE, "tenant=tenant-a")
+            .header(HttpHeaders.COOKIE, "tenant=tenant-b");
     private static final AwsProxyRequestBuilder REQUEST_MULTIPLE_FORM_AND_QUERY = new AwsProxyRequestBuilder("/hello", "POST")
             .form(FORM_PARAM_NAME, FORM_PARAM_NAME_VALUE)
             .queryString(FORM_PARAM_TEST, QUERY_STRING_NAME_VALUE);
@@ -241,6 +249,55 @@ public class AwsProxyHttpServletRequestTest {
         assertEquals(FORM_PARAM_NAME_VALUE, request.getCookies()[0].getValue());
         assertEquals(FORM_PARAM_TEST, request.getCookies()[1].getName());
         assertEquals(FORM_PARAM_NAME_VALUE, request.getCookies()[1].getValue());
+    }
+
+    // HTTP API events carry no repeated headers: the builder moves the first Cookie header to the cookies field
+    @MethodSource("data")
+    @ParameterizedTest
+    void cookie_getCookies_multipleCookieHeaders_returnsCookiesFromEveryHeader(String type) {
+        initAwsProxyHttpServletRequestTest(type);
+        assumeFalse("HTTP_API".equals(requestType));
+        HttpServletRequest request = getRequest(REQUEST_MULTIPLE_COOKIE_HEADERS, null, null);
+        assertNotNull(request.getCookies());
+        assertEquals(2, request.getCookies().length);
+        assertEquals(FORM_PARAM_NAME, request.getCookies()[0].getName());
+        assertEquals(FORM_PARAM_NAME_VALUE, request.getCookies()[0].getValue());
+        assertEquals(FORM_PARAM_TEST, request.getCookies()[1].getName());
+        assertEquals(FORM_PARAM_NAME_VALUE, request.getCookies()[1].getValue());
+    }
+
+    @MethodSource("data")
+    @ParameterizedTest
+    void cookie_getCookies_repeatedNameAcrossHeaders_returnsEveryValueInOrder(String type) {
+        initAwsProxyHttpServletRequestTest(type);
+        assumeFalse("HTTP_API".equals(requestType));
+        HttpServletRequest request = getRequest(REQUEST_REPEATED_COOKIE_ACROSS_HEADERS, null, null);
+        assertNotNull(request.getCookies());
+        assertEquals(2, request.getCookies().length);
+        assertEquals("tenant", request.getCookies()[0].getName());
+        assertEquals("tenant-a", request.getCookies()[0].getValue());
+        assertEquals("tenant", request.getCookies()[1].getName());
+        assertEquals("tenant-b", request.getCookies()[1].getValue());
+    }
+
+    @Test
+    void cookie_getCookies_httpApiCookieHeaderCombinedWithCommas_returnsEveryCookie() {
+        initAwsProxyHttpServletRequestTest("HTTP_API");
+        HttpApiV2ProxyRequest req = new AwsProxyRequestBuilder("/hello", "GET").toHttpApiV2Request();
+        // API Gateway joins repeated headers with commas; the request splits them back into separate values
+        req.getHeaders().put(HttpHeaders.COOKIE, "tenant=tenant-a, theme=dark");
+        req.setCookies(Collections.singletonList("session=abc"));
+        HttpServletRequest request = new AwsHttpApiV2ProxyHttpServletRequest(req, null, null,
+                LambdaContainerHandler.getContainerConfig());
+
+        Cookie[] cookies = request.getCookies();
+        assertEquals(3, cookies.length);
+        assertEquals("tenant", cookies[0].getName());
+        assertEquals("tenant-a", cookies[0].getValue());
+        assertEquals("theme", cookies[1].getName());
+        assertEquals("dark", cookies[1].getValue());
+        assertEquals("session", cookies[2].getName());
+        assertEquals("abc", cookies[2].getValue());
     }
 
     @MethodSource("data")

@@ -35,6 +35,7 @@ import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.ws.rs.InternalServerErrorException;
 import jakarta.ws.rs.core.Application;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.SecurityContext;
 import jakarta.ws.rs.core.UriBuilder;
 
@@ -43,8 +44,11 @@ import java.io.InputStream;
 import java.net.URI;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
+import java.util.stream.Collectors;
 
 import static com.amazonaws.serverless.proxy.RequestReader.API_GATEWAY_CONTEXT_PROPERTY;
 import static com.amazonaws.serverless.proxy.RequestReader.API_GATEWAY_STAGE_VARS_PROPERTY;
@@ -200,11 +204,28 @@ public class JerseyHandlerFilter implements Filter, Container {
 
         while (headerNames.hasMoreElements()) {
             String headerKey = headerNames.nextElement();
-            requestContext.getHeaders().addAll(headerKey, Collections.list(servletRequest.getHeaders(headerKey)));
+            List<String> headerValues = Collections.list(servletRequest.getHeaders(headerKey));
+            if (HttpHeaders.COOKIE.equalsIgnoreCase(headerKey) && headerValues.size() > 1) {
+                // Jersey parses each Cookie header on its own and the last header wins for a repeated cookie name,
+                // while inside one header it keeps the first value (unless a later one is longer). Joining the
+                // headers, as RFC 9113 section 8.2.3 requires, resolves cookies split across several headers the
+                // same way as one header, and the same way as a filter taking the first match from getCookies().
+                requestContext.getHeaders().add(headerKey, joinCookieHeaders(headerValues));
+            } else {
+                requestContext.getHeaders().addAll(headerKey, headerValues);
+            }
         }
 
         Timer.stop("JERSEY_SERVLET_REQUEST_TO_CONTAINER");
         return requestContext;
+    }
+
+    private static String joinCookieHeaders(List<String> cookieHeaders) {
+        return cookieHeaders.stream()
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(v -> !v.isEmpty())
+                .collect(Collectors.joining("; "));
     }
 
     @SuppressFBWarnings("SERVLET_SERVER_NAME")
