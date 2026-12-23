@@ -17,7 +17,7 @@
     <properties>
         <spring.version>7.0.9</spring.version>
         <springboot.version>4.0.8</springboot.version>
-        <springsecurity.version>7.0.7</springsecurity.version>
+        <springsecurity.version>7.0.9</springsecurity.version>
     </properties>
 
     <dependencyManagement>
