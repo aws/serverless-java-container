@@ -81,7 +81,7 @@ public class AwsCookieProcessor implements CookieProcessor {
         String[] kv = cookiePair.split("=", 2);
 
         if (kv.length != 2) {
-            log.warn("Ignoring invalid cookie: {}", cookiePair);
+            log.warn("Ignoring invalid cookie without a name");
             return null;  // Skip malformed cookie pairs
         }
 
@@ -90,12 +90,12 @@ public class AwsCookieProcessor implements CookieProcessor {
 
         // Validate name and value
         if (!isToken(cookieName)){
-            log.warn("Ignoring cookie with invalid name: {}={}", cookieName, cookieValue);
+            log.warn("Ignoring cookie with invalid name: {}", SecurityUtils.crlf(cookieName));
             return null;  // Skip invalid cookie names
         }
 
         if (!isValidCookieValue(cookieValue)) {
-            log.warn("Ignoring cookie with invalid value: {}={}", cookieName, cookieValue);
+            log.warn("Ignoring cookie with invalid value: {}", SecurityUtils.crlf(cookieName));
             return null;  // Skip invalid cookie values
         }
 
